@@ -2,16 +2,19 @@
 
 Reminders live in SQLite (the source of truth); on start-up every pending reminder is
 re-registered with APScheduler, so they survive restarts without pickled job stores.
+A periodic sync picks up reminders added or cancelled by other processes (e.g. the MCP
+server), and each firing is claimed atomically in SQLite so a reminder is delivered once.
 """
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 from .db import Database, now_iso
 
@@ -26,8 +29,9 @@ def parse_when(when: str) -> datetime:
 
 
 class ReminderScheduler:
-    def __init__(self, db: Database, notifier: Notifier | None = None):
+    def __init__(self, db: Database, notifier: Notifier | None = None, sync_seconds: int = 30):
         self.db = db
+        self.sync_seconds = sync_seconds
         self.notifiers: list[Notifier] = [notifier] if notifier else []
         self._sched = BackgroundScheduler()
         self._started = False
@@ -40,6 +44,20 @@ class ReminderScheduler:
         self._started = True
         for row in self.db.query("SELECT * FROM reminders WHERE status='pending'"):
             self._register(dict(row), catch_up=True)
+        self._sched.add_job(self.sync, IntervalTrigger(seconds=self.sync_seconds), id="sync",
+                            replace_existing=True, coalesce=True, max_instances=1)
+
+    def sync(self) -> None:
+        """Reconcile APScheduler jobs with the database (changes made by other processes)."""
+        if not self._started:
+            return
+        pending = {r["id"]: dict(r) for r in self.db.query("SELECT * FROM reminders WHERE status='pending'")}
+        for job in self._sched.get_jobs():
+            if job.id.startswith("reminder-") and int(job.id.split("-")[1]) not in pending:
+                job.remove()
+        for rid, row in pending.items():
+            if self._sched.get_job(self._job_id(rid)) is None:
+                self._register(row, catch_up=True)
 
     def shutdown(self) -> None:
         if self._started:
@@ -114,9 +132,18 @@ class ReminderScheduler:
         if not rows or rows[0]["status"] != "pending":
             return
         row = dict(rows[0])
-        new_status = "pending" if row["cron"] else "fired"
-        self.db.execute("UPDATE reminders SET status=?, last_fired=? WHERE id=?",
-                        (new_status, now_iso(), reminder_id))
+        # Atomic claim: only one process (or one duplicate trigger) gets to deliver this firing.
+        if row["cron"]:
+            recent = (datetime.now().astimezone() - timedelta(seconds=50)).isoformat(timespec="seconds")
+            claimed = self.db.execute(
+                "UPDATE reminders SET last_fired=? WHERE id=? AND status='pending' "
+                "AND (last_fired IS NULL OR last_fired < ?)", (now_iso(), reminder_id, recent)).rowcount
+        else:
+            claimed = self.db.execute(
+                "UPDATE reminders SET status='fired', last_fired=? WHERE id=? AND status='pending'",
+                (now_iso(), reminder_id)).rowcount
+        if not claimed:
+            return
         for fn in self.notifiers:
             try:
                 fn(row)

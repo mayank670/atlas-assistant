@@ -124,3 +124,57 @@ def test_reindex_after_embedder_change(runtime, tmp_path):
     assert runtime.reindex() == 2
     assert runtime.memory.search("bicycle")[0].content.startswith("The user drives")
     assert "5000" in runtime.documents.search("budget")[0].text
+
+
+def test_scheduler_syncs_reminders_from_other_processes(settings):
+    """A reminder added by another process (e.g. the MCP server) is delivered without a restart."""
+    from assistant.db import Database
+    from assistant.scheduler import ReminderScheduler
+
+    got = []
+    db_a, db_b = Database(settings.db_path), Database(settings.db_path)
+    chat = ReminderScheduler(db_a, got.append)
+    chat.start()
+    other = ReminderScheduler(db_b)  # never started, like the MCP server
+    try:
+        when = (datetime.now() + timedelta(seconds=1.5)).isoformat(timespec="seconds")
+        rid = other.add("from another process", when=when)["id"]
+        doomed = other.add("cancelled elsewhere", cron="0 9 * * *")["id"]
+        chat.sync()
+        assert {r["id"] for r in chat.list() if r["next_run"]} == {rid, doomed}
+        other.cancel(doomed)
+        chat.sync()
+        assert [r["id"] for r in chat.list()] == [rid]
+        deadline = time.time() + 6
+        while not got and time.time() < deadline:
+            time.sleep(0.2)
+        assert [g["id"] for g in got] == [rid]
+    finally:
+        chat.shutdown()
+        db_a.close()
+        db_b.close()
+
+
+def test_reminder_delivered_once_even_if_fired_twice(runtime):
+    got = []
+    runtime.scheduler.add_notifier(got.append)
+    once = runtime.scheduler.add("one-off", when=(datetime.now() + timedelta(hours=1)).isoformat())["id"]
+    cron = runtime.scheduler.add("recurring", cron="0 9 * * *")["id"]
+    for rid in (once, once, cron, cron):  # e.g. two processes firing the same reminder
+        runtime.scheduler._fire(rid)
+    assert sorted(g["text"] for g in got) == ["one-off", "recurring"]
+
+
+def test_stale_vectors_reembedded_on_startup(settings):
+    from assistant.embeddings import HashEmbedder
+    from assistant.runtime import Runtime
+
+    rt = Runtime.create(settings, embedder=HashEmbedder(dim=512), start_scheduler=False)
+    rt.memory.add("The user plays the violin")
+    rt.close()
+    rt = Runtime.create(settings, embedder=HashEmbedder(dim=256), start_scheduler=False)
+    try:
+        assert rt.stale_vectors() == 0
+        assert rt.memory.search("violin")[0].content == "The user plays the violin"
+    finally:
+        rt.close()

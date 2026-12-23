@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atlas-assistant"
+version = "0.2.0"
+description = "Autonomous, locally hosted personal AI assistant built with LangGraph and MCP"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "langgraph>=1.0",
+    "langgraph-checkpoint-sqlite>=3.0",
+    "langchain-core>=1.0",
+    "langchain-ollama>=1.0",
+    "langchain-openai>=1.0",
+    "langchain-mcp-adapters>=0.2",
+    "mcp>=1.20",
+    "apscheduler>=3.10,<4",
+    "numpy>=2.0",
+    "pypdf>=5.0",
+    "pydantic-settings>=2.5",
+    "rich>=13",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[project.scripts]
+atlas = "assistant.cli:main"
+
+[tool.setuptools]
+packages = ["assistant"]

@@ -11,6 +11,7 @@ Format (same shape as Claude Desktop's config; `transport` defaults to stdio):
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -35,7 +36,7 @@ def load_mcp_config(path: Path) -> dict[str, dict]:
     return out
 
 
-async def load_mcp_tools(path: Path) -> tuple[list[BaseTool], dict[str, str]]:
+async def load_mcp_tools(path: Path, timeout: float = 30.0) -> tuple[list[BaseTool], dict[str, str]]:
     """Return (tools, status-per-server). One failing server never blocks the others."""
     config = load_mcp_config(path)
     if not config:
@@ -47,11 +48,14 @@ async def load_mcp_tools(path: Path) -> tuple[list[BaseTool], dict[str, str]]:
     for name, cfg in config.items():
         try:
             client = MultiServerMCPClient({name: cfg})
-            server_tools = await client.get_tools()
+            server_tools = await asyncio.wait_for(client.get_tools(), timeout)
             for t in server_tools:  # namespace to avoid collisions with built-ins
                 t.name = f"{name}__{t.name}"
             tools.extend(server_tools)
             status[name] = f"ok ({len(server_tools)} tools)"
+        except asyncio.TimeoutError:
+            status[name] = f"failed: no response within {timeout:.0f}s"
+            log.warning("MCP server %s timed out", name)
         except Exception as exc:
             status[name] = f"failed: {exc.__class__.__name__}: {exc}"
             log.warning("MCP server %s failed to load: %s", name, exc)

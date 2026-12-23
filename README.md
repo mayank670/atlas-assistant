@@ -1,5 +1,7 @@
 # Atlas — Autonomous Personal AI Assistant
 
+![tests](https://github.com/mayank670/atlas-assistant/actions/workflows/tests.yml/badge.svg)
+
 A **locally hosted** personal assistant that plans multi-step tasks, remembers you across
 sessions, works with your documents, schedules reminders, executes tools, and runs
 **sandboxed skills** — built with **LangGraph** (agent orchestration) and **MCP** (Model
@@ -55,7 +57,12 @@ powershell -ExecutionPolicy Bypass -File setup.ps1
 ```
 
 The script creates `.venv`, installs requirements, sets `OLLAMA_MODELS` and `PIP_CACHE_DIR`
-to `D:\8th_sem_pr\.cache\…`, and pulls the models if Ollama is installed.
+to a `.cache` folder next to the project, and pulls the models if Ollama is installed.
+Then check everything with:
+
+```powershell
+.venv\Scripts\python -m assistant doctor
+```
 
 **Models.** Install [Ollama](https://ollama.com/download), then:
 ```
@@ -65,7 +72,12 @@ ollama pull nomic-embed-text        # embeddings
 Any OpenAI-compatible local server works too (LM Studio, llama.cpp, vLLM): set
 `ASSISTANT_LLM_PROVIDER=openai` and `ASSISTANT_LLM_BASE_URL` in `.env`. All settings are in
 [.env.example](.env.example). Without an embedding model the assistant falls back to a
-built-in hashing embedder; after you install one, run `python -m assistant reindex`.
+built-in hashing embedder. When the embedding model changes, stored items are re-embedded
+automatically at the next start (or run `python -m assistant reindex`).
+
+**Memory use:** Atlas asks Ollama for a 16K-token context window (`ASSISTANT_LLM_NUM_CTX`),
+enough for the system prompt, 23 tool definitions and the conversation. On an 8 GB machine
+use `qwen2.5:3b` and `ASSISTANT_LLM_NUM_CTX=8192`.
 
 ## Usage
 
@@ -74,9 +86,12 @@ built-in hashing embedder; after you install one, run `python -m assistant reind
 .venv\Scripts\python -m assistant -v           # show plan, tool calls, reflection
 .venv\Scripts\python -m assistant --thread work
 .venv\Scripts\python -m assistant ingest D:\notes
+.venv\Scripts\python -m assistant doctor     # check Ollama, models, sandbox, skills
 .venv\Scripts\python -m assistant mcp-server   # stdio MCP server
 .venv\Scripts\python -m assistant.mcp_server --http --port 8765
 ```
+
+After `pip install -e .` the same commands are available as `atlas`, `atlas doctor`, and so on.
 
 In-chat commands: `/tasks /reminders /memories /forget ID /docs /ingest PATH /skills /tools /thread NAME /verbose /quit`.
 
@@ -119,7 +134,7 @@ Skills receive validated parameters and return JSON-serialisable data. Only the 
 | Layer | Protection |
 |---|---|
 | Human-in-the-loop | `write_file`, `create_skill`, `delete_memory`, `delete_document` require approval (configurable). Over MCP (no human present) they are refused. |
-| Workspace jail | File tools resolve paths and refuse anything outside `workspace/`. |
+| Workspace jail | `read_file`, `write_file` and `list_workspace` refuse anything outside `workspace/`. (`ingest_document` may read any path you give it, read-only, so you can index files where they are.) |
 | Sandbox (process) | Fresh temp dir per run, copy of only the skill's own files; `python -I -S -B` (no site-packages, env scrubbed); PEP 578 audit hooks block sockets, subprocess/exec/spawn, ctypes/FFI, registry, reads outside the run dir and stdlib, and writes, deletes or listings outside the run dir; wall-clock timeout; output cap; memory cap via a Job Object (Windows) or rlimits (POSIX). |
 | Sandbox (docker) | `ASSISTANT_SANDBOX_BACKEND=docker`: `--network none`, read-only rootfs, memory/pid/CPU caps, all capabilities dropped. |
 
@@ -131,8 +146,22 @@ Docker backend for code you don't trust.
 ```powershell
 .venv\Scripts\python -m pytest -q
 ```
-46 tests cover the memory, documents, tasks, scheduler (including restart catch-up), the
+56 tests run on every push (GitHub Actions, Windows and Linux). They cover the memory, documents, tasks, scheduler (including restart catch-up), the
 sandbox policy (network, subprocess, FFI, file escapes, timeouts, env leaks), skills, MCP (in
 process and a real stdio client/server round trip), and the agent graph end to end with a
 scripted LLM (tool loop, multi-step planning, reflection and re-planning, approval approve/deny,
-auto-memory, thread persistence, tool budget).
+auto-memory, thread persistence, tool budget), plus regression tests for every fixed bug
+(long plans vs. the recursion limit, history trimming, multi-process reminders, stale vectors,
+the sandbox memory cap, and CLI error handling).
+
+## Changelog
+
+**0.2.0**
+- Ollama context window set explicitly (16K); before, Ollama's 2–4K default silently cut off the system prompt and tool list.
+- Long requests no longer lose the user's message when history is trimmed.
+- Recursion limit computed from the settings; a full 6-step plan could crash with `GraphRecursionError`.
+- Reminders: MCP server no longer consumes them silently; changes from other processes sync every 30 s; each firing is delivered once.
+- Embedding-model changes re-embed stored data automatically.
+- `run_skill` and `create_skill` accept JSON objects, which local models produce more reliably.
+- MCP servers time out after 30 s instead of hanging startup.
+- New `doctor` command; slash-command errors no longer end the chat session; `atlas` console command; CI on Windows and Linux.

@@ -132,9 +132,14 @@ def parse_json(text: str) -> dict | None:
     return None
 
 
-def window(messages: list[BaseMessage], n: int) -> list[BaseMessage]:
-    """Last n messages, never starting on an orphaned tool result."""
-    msgs = messages[-n:]
+def window(messages: list[BaseMessage], n: int, turn_start: int | None = None) -> list[BaseMessage]:
+    """Recent history for the LLM: the current turn is always kept whole (so the user's request is
+    never trimmed away); older turns are cut to the last n messages, never starting on an
+    orphaned tool result."""
+    if turn_start is not None and 0 <= turn_start <= len(messages):
+        current = messages[turn_start:]
+        return window(messages[:turn_start], max(n - len(current), 0)) + current
+    msgs = messages[-n:] if n > 0 else []
     while msgs and (isinstance(msgs[0], ToolMessage)
                     or (isinstance(msgs[0], AIMessage) and msgs[0].tool_calls)):
         msgs = msgs[1:]
@@ -149,6 +154,18 @@ def text_of(msg: BaseMessage) -> str:
 
 
 TRIVIAL = re.compile(r"^\s*(hi|hello|hey|thanks?|thank you|ok(ay)?|bye|good (morning|night|evening))\b", re.I)
+
+
+def is_trivial(text: str) -> bool:
+    """Greetings/acknowledgements only - "Hi, I'm vegetarian" is NOT trivial."""
+    return bool(TRIVIAL.match(text)) and len(text.split()) <= 4
+
+
+def recursion_limit(settings) -> int:
+    """Upper bound on graph super-steps for one request, so long plans never hit LangGraph's limit."""
+    steps = settings.max_plan_steps + 3 * settings.max_replans   # reflection adds <= 3 steps per re-plan
+    per_step = 2 * settings.max_tool_iterations + 3              # executor+tools pairs, forced answer, advance
+    return 10 + steps * per_step + settings.max_replans
 
 
 # --------------------------------------------------------------------------- graph
@@ -185,7 +202,7 @@ def build_graph(rt: Runtime, llm: BaseChatModel, tools: list[BaseTool], checkpoi
 
     async def planner(state: AgentState) -> dict:
         request = state["request"]
-        if not s.enable_planner or TRIVIAL.match(request) or len(request.split()) < 6:
+        if not s.enable_planner or len(request.split()) < 6:
             return {"plan": [request]}
         data = await ask_json(PLANNER_PROMPT.format(
             tool_names=", ".join(tool_map), request=request, max_steps=s.max_plan_steps))
@@ -207,7 +224,7 @@ def build_graph(rt: Runtime, llm: BaseChatModel, tools: list[BaseTool], checkpoi
             context=state.get("context", ""), plan_block=plan_block))
 
     async def executor(state: AgentState) -> dict:
-        msgs = [system_message(state), *window(state["messages"], s.history_window)]
+        msgs = [system_message(state), *window(state["messages"], s.history_window, state.get("turn_start"))]
         if state.get("iterations", 0) >= s.max_tool_iterations:
             msgs.append(HumanMessage("Tool budget for this step is exhausted. Summarise what you have now."))
             reply = await llm.ainvoke(msgs)  # no tools bound -> forced to answer
@@ -264,15 +281,20 @@ def build_graph(rt: Runtime, llm: BaseChatModel, tools: list[BaseTool], checkpoi
         return {"plan": plan + extra, "replans": state.get("replans", 0) + 1}
 
     async def memory_writer(state: AgentState) -> dict:
-        if not s.auto_memory or TRIVIAL.match(state.get("request", "")):
+        if not s.auto_memory or is_trivial(state.get("request", "")):
             return {}
         answer = text_of(state["messages"][-1])
-        known = "\n".join(f"- {h.content}" for h in rt.memory.search(state["request"], 8)) or "(none)"
+        hits = await asyncio.to_thread(rt.memory.search, state["request"], 8, 0.15, False)
+        known = "\n".join(f"- {h.content}" for h in hits) or "(none)"
         data = await ask_json(MEMORY_PROMPT.format(known=known, request=state["request"], answer=answer[:1500]))
         for m in (data or {}).get("memories", [])[:5]:
             if isinstance(m, dict) and str(m.get("content", "")).strip():
                 try:
-                    rt.memory.add(m["content"], m.get("kind", "fact"), float(m.get("importance", 0.5)))
+                    importance = float(m.get("importance", 0.5))
+                except (TypeError, ValueError):
+                    importance = 0.5
+                try:
+                    await asyncio.to_thread(rt.memory.add, str(m["content"]), str(m.get("kind", "fact")), importance)
                 except Exception as exc:
                     log.warning("could not store memory: %s", exc)
         return {}

@@ -135,6 +135,12 @@ class SandboxResult:
         return asdict(self)
 
 
+def _python() -> str:
+    """The base interpreter, not the venv launcher (which on Windows spawns a second process
+    and would trip the Job Object's one-process limit)."""
+    return getattr(sys, "_base_executable", None) or sys.executable
+
+
 def _apply_windows_job_limits(proc: subprocess.Popen, memory_mb: int) -> object | None:
     """Put the child in a Job Object with a memory cap and kill-on-close. Returns the job handle."""
     try:
@@ -231,13 +237,11 @@ class Sandbox:
                "PYTHONIOENCODING": "utf-8", "PYTHONHASHSEED": "0"}
         for key in ("SYSTEMROOT", "WINDIR", "PATH"):  # Windows needs these for the interpreter to start
             if key in os.environ:
-                env[key] = os.environ[key] if key != "PATH" else os.path.dirname(sys.executable)
+                env[key] = os.environ[key] if key != "PATH" else os.path.dirname(_python())
         return env
 
     def _run_process(self, run_dir: Path, entry: str, params: dict, policy: SandboxPolicy) -> SandboxResult:
-        # The base interpreter, not the venv launcher (which would spawn a second process).
-        python = getattr(sys, "_base_executable", None) or sys.executable
-        cmd = [python, "-I", "-S", "-B", "_sandbox_boot.py"]
+        cmd = [_python(), "-I", "-S", "-B", "_sandbox_boot.py"]
         kwargs: dict = dict(cwd=run_dir, env=self._env(entry, policy), stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if os.name == "nt":
@@ -257,7 +261,8 @@ class Sandbox:
         finally:
             if job:
                 import ctypes
-                ctypes.WinDLL("kernel32").CloseHandle(job)
+                from ctypes import wintypes
+                ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(job))
         return self._parse(out, err, time.monotonic() - start, timed_out, policy)
 
     def _run_docker(self, run_dir: Path, entry: str, params: dict, policy: SandboxPolicy) -> SandboxResult:

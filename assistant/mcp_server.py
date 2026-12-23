@@ -23,7 +23,9 @@ _assistant = None
 def rt() -> Runtime:
     global _rt
     if _rt is None:
-        _rt = Runtime.create()
+        # No scheduler here: this process cannot show a notification, and firing would mark
+        # reminders as delivered. The chat process picks them up via its periodic sync.
+        _rt = Runtime.create(start_scheduler=False)
     return _rt
 
 

@@ -207,3 +207,55 @@ async def test_tool_budget_forces_answer(runtime):
         assert await bot.chat("loop forever on the clock tool") == "giving up gracefully"
     finally:
         await bot.close()
+
+
+# ---------------------------------------------------------------- regressions
+def test_window_never_drops_the_current_request():
+    from langchain_core.messages import HumanMessage
+
+    old = [HumanMessage("old question"), AIMessage("old answer")] * 30
+    request = HumanMessage("the current request")
+    turn = [request] + [m for i in range(30) for m in (tool_call("x", {}, f"c{i}"),
+                                                         ToolMessage("r", tool_call_id=f"c{i}"))]
+    msgs = old + turn
+    out = window(msgs, 40, turn_start=len(old))
+    assert request in out                      # the request survives a tool-heavy turn
+    assert out[-len(turn):] == turn            # current turn kept whole and in order
+
+
+def test_is_trivial():
+    from assistant.graph import is_trivial
+
+    assert is_trivial("hi") and is_trivial("thanks a lot")
+    assert not is_trivial("Hi, I'm vegetarian and I prefer meetings after 11am")
+
+
+async def test_longest_plan_fits_recursion_limit(runtime):
+    """6 steps x 8 tool calls each used to exceed LangGraph's fixed limit of 100."""
+    s = runtime.settings
+
+    def responder(msgs):
+        k = kind_of(msgs)
+        if k == "planner":
+            return json.dumps({"complex": True, "plan": [f"step {i}" for i in range(s.max_plan_steps)]})
+        if k in ("reflect", "memory"):
+            return '{"complete": true, "memories": []}'
+        if "budget" in str(msgs[-1].content):
+            return "step finished"
+        return tool_call("get_current_time", {}, f"t{len(msgs)}")
+
+    bot, _ = await make(runtime, responder)
+    try:
+        assert await bot.chat("do six long things that each need many tool calls please") == "step finished"
+    finally:
+        await bot.close()
+
+
+def test_run_skill_tool_accepts_object_or_json_string(runtime):
+    from assistant.tools import build_tools
+
+    tools = {t.name: t for t in build_tools(runtime)}
+    args = {"value": 1, "from_unit": "mi", "to_unit": "km"}
+    assert "1.609344" in tools["run_skill"].invoke({"name": "unit_convert", "params": args})
+    assert "1.609344" in tools["run_skill"].invoke({"name": "unit_convert", "params": json.dumps(args)})
+    assert "invalid JSON" in tools["run_skill"].invoke({"name": "unit_convert", "params": "{oops"})

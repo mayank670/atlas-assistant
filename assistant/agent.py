@@ -10,7 +10,7 @@ from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
 from .config import Settings, get_settings
-from .graph import build_graph, final_answer
+from .graph import build_graph, final_answer, recursion_limit
 from .llm import get_chat_model
 from .mcp_client import load_mcp_tools
 from .runtime import Runtime
@@ -48,7 +48,8 @@ class Assistant:
         self.runtime = self.runtime or Runtime.create(self.settings, notifier=self._notifier)
         self.tools = build_tools(self.runtime)
         if self._use_mcp:
-            mcp_tools, self.mcp_status = await load_mcp_tools(self.settings.mcp_config)
+            mcp_tools, self.mcp_status = await load_mcp_tools(
+                self.settings.mcp_config, timeout=self.settings.mcp_connect_timeout)
             self.tools += mcp_tools
         checkpointer = await self._stack.enter_async_context(
             AsyncSqliteSaver.from_conn_string(str(self.settings.checkpoint_path)))
@@ -63,7 +64,8 @@ class Assistant:
     async def chat(self, text: str, thread_id: str = "default", approver: Approver | None = None,
                    on_event: EventSink | None = None) -> str:
         """Run one user turn to completion, resolving any approval interrupts via `approver`."""
-        config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 100}
+        config = {"configurable": {"thread_id": thread_id},
+                  "recursion_limit": recursion_limit(self.settings)}
         payload: object = {"messages": [HumanMessage(text)]}
         while True:
             async for update in self.graph.astream(payload, config, stream_mode="updates"):

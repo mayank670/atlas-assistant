@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     llm_base_url: str = "http://localhost:11434"  # Ollama; e.g. http://localhost:1234/v1 for LM Studio
     llm_api_key: str = "not-needed"
     llm_temperature: float = 0.2
+    llm_num_ctx: int = 16384  # context window (tokens) for Ollama; lower to 8192 on 8 GB machines
+    llm_keep_alive: str = "30m"  # keep the model loaded between messages
 
     # --- Embeddings ------------------------------------------------------
     embed_provider: str = "ollama"  # "ollama" | "hash" (offline fallback, no model needed)
@@ -30,6 +32,7 @@ class Settings(BaseSettings):
     workspace_dir: Path = PROJECT_ROOT / "workspace"  # the only folder file tools may touch
     skills_dir: Path = PROJECT_ROOT / "skills"
     mcp_config: Path = PROJECT_ROOT / "mcp_servers.json"
+    mcp_connect_timeout: float = 30.0  # seconds per MCP server at startup
 
     # --- Agent behaviour -------------------------------------------------
     max_plan_steps: int = 6

@@ -4,6 +4,7 @@
     python -m assistant --thread work   separate conversation thread
     python -m assistant --verbose       show plan, tool calls and node transitions
     python -m assistant ingest PATH     index a file or folder
+    python -m assistant doctor          check the installation (Ollama, models, sandbox)
     python -m assistant reindex         re-embed everything after changing embedding model
     python -m assistant mcp-server      expose the assistant as an MCP server (stdio)
 """
@@ -98,41 +99,13 @@ async def repl(thread: str, verbose: bool) -> None:
             if not text:
                 continue
             if text.startswith("/"):
-                cmd, _, arg = text[1:].partition(" ")
-                arg = arg.strip()
-                if cmd in ("quit", "exit", "q"):
+                try:
+                    keep, thread, verbose = handle_command(text, bot, thread, verbose)
+                except Exception as exc:  # a bad path or id must not end the session
+                    console.print(f"[red]{exc.__class__.__name__}: {exc}[/red]")
+                    keep = True
+                if not keep:
                     break
-                elif cmd == "help":
-                    console.print(HELP)
-                elif cmd == "tasks":
-                    table(rt.tasks.list(), "Tasks", ["id", "title", "status", "priority", "due"])
-                elif cmd == "reminders":
-                    table(rt.scheduler.list(), "Reminders", ["id", "text", "run_at", "cron", "next_run"])
-                elif cmd == "memories":
-                    table(rt.memory.list(), "Memories", ["id", "kind", "content", "importance"])
-                elif cmd == "forget" and arg.isdigit():
-                    console.print("Deleted." if rt.memory.delete(int(arg)) else "Not found.")
-                elif cmd == "docs":
-                    table(rt.documents.list(), "Documents")
-                elif cmd == "ingest" and arg:
-                    from pathlib import Path
-                    p = Path(arg.strip('"'))
-                    res = rt.documents.ingest_dir(p) if p.is_dir() else [rt.documents.ingest(p)]
-                    table(res, "Ingested")
-                elif cmd == "skills":
-                    table(rt.skills.list(), "Skills", ["name", "description", "network"])
-                    for name, err in rt.skills.errors.items():
-                        console.print(f"[red]skill {name} failed to load: {err}[/red]")
-                elif cmd == "tools":
-                    console.print(", ".join(t.name for t in bot.tools))
-                elif cmd == "thread" and arg:
-                    thread = arg
-                    console.print(f"Switched to thread [bold]{thread}[/bold].")
-                elif cmd == "verbose":
-                    verbose = not verbose
-                    console.print(f"verbose = {verbose}")
-                else:
-                    console.print("Unknown command. /help")
                 continue
             status = console.status("[dim]thinking...[/dim]")
 
@@ -160,9 +133,116 @@ async def repl(thread: str, verbose: bool) -> None:
                                   f"(`ollama pull {s.llm_model}`).[/yellow]")
 
 
+def handle_command(text: str, bot, thread: str, verbose: bool) -> tuple[bool, str, bool]:
+    """Run a /command. Returns (keep_running, thread, verbose)."""
+    from pathlib import Path
+
+    rt = bot.runtime
+    cmd, _, arg = text[1:].partition(" ")
+    arg = arg.strip()
+    if cmd in ("quit", "exit", "q"):
+        return False, thread, verbose
+    if cmd == "help":
+        console.print(HELP)
+    elif cmd == "tasks":
+        table(rt.tasks.list(), "Tasks", ["id", "title", "status", "priority", "due"])
+    elif cmd == "reminders":
+        table(rt.scheduler.list(), "Reminders", ["id", "text", "run_at", "cron", "next_run"])
+    elif cmd == "memories":
+        table(rt.memory.list(), "Memories", ["id", "kind", "content", "importance"])
+    elif cmd == "forget":
+        if not arg.isdigit():
+            console.print("Usage: /forget ID   (see /memories for ids)")
+        else:
+            console.print("Deleted." if rt.memory.delete(int(arg)) else f"No memory #{arg}.")
+    elif cmd == "docs":
+        table(rt.documents.list(), "Documents")
+    elif cmd == "ingest":
+        if not arg:
+            console.print("Usage: /ingest PATH")
+        else:
+            path = Path(arg.strip('"'))
+            table(rt.documents.ingest_dir(path) if path.is_dir() else [rt.documents.ingest(path)], "Ingested")
+    elif cmd == "skills":
+        table(rt.skills.list(), "Skills", ["name", "description", "network"])
+        for name, err in rt.skills.errors.items():
+            console.print(f"[red]skill {name} failed to load: {err}[/red]")
+    elif cmd == "tools":
+        console.print(", ".join(t.name for t in bot.tools))
+    elif cmd == "thread":
+        if not arg:
+            console.print(f"Current thread: [bold]{thread}[/bold]. Usage: /thread NAME")
+        else:
+            thread = arg
+            console.print(f"Switched to thread [bold]{thread}[/bold].")
+    elif cmd == "verbose":
+        verbose = not verbose
+        console.print(f"verbose = {verbose}")
+    else:
+        console.print(f"Unknown command /{cmd}. Type /help")
+    return True, thread, verbose
+
+
+def doctor() -> int:
+    """Check the installation and print what to fix. Returns the number of problems."""
+    import json as _json
+    import shutil
+    import urllib.request
+
+    from .config import get_settings
+    from .runtime import Runtime
+
+    s = get_settings()
+    problems = 0
+
+    def line(ok: bool, what: str, fix: str = "") -> None:
+        nonlocal problems
+        problems += 0 if ok else 1
+        console.print(f"[{'green' if ok else 'red'}]{'OK ' if ok else 'FIX'}[/] {what}" + (f"\n    -> {fix}" if not ok and fix else ""))
+
+    line(sys.version_info >= (3, 11), f"Python {sys.version.split()[0]}", "Install Python 3.11 or newer")
+    if s.llm_provider == "ollama":
+        try:
+            with urllib.request.urlopen(f"{s.llm_base_url}/api/tags", timeout=3) as r:
+                names = {m["name"] for m in _json.load(r).get("models", [])}
+            line(True, f"Ollama reachable at {s.llm_base_url}")
+            has = lambda m: m in names or f"{m}:latest" in names
+            line(has(s.llm_model), f"chat model {s.llm_model}", f"ollama pull {s.llm_model}")
+            if s.embed_provider == "ollama":
+                line(has(s.embed_model), f"embedding model {s.embed_model}", f"ollama pull {s.embed_model}")
+        except Exception as exc:
+            line(False, f"Ollama not reachable at {s.llm_base_url} ({exc.__class__.__name__})",
+                 "Install from https://ollama.com/download and start the Ollama app (or `ollama serve`)")
+    else:
+        console.print(f"[dim]--  LLM provider {s.llm_provider} at {s.llm_base_url} (not checked)[/dim]")
+
+    rt = Runtime.create(start_scheduler=False)
+    try:
+        emb = type(rt.embedder).__name__
+        line(emb != "HashEmbedder" or s.embed_provider == "hash", f"embeddings: {emb} (dim {rt.embedder.dim})",
+             "Using the offline fallback; semantic search is weaker until the embedding model is available")
+        r = rt.sandbox.run_code("RESULT = sum(range(10))")
+        line(r.ok and r.result == 45, "sandbox runs code", r.error or "")
+        blocked = rt.sandbox.run_code("import socket\nsocket.create_connection(('1.1.1.1', 53))")
+        line(not blocked.ok and "network" in (blocked.error or ""), "sandbox blocks network")
+        line(not rt.skills.errors, f"{len(rt.skills.skills)} skills loaded",
+             "; ".join(f"{k}: {v}" for k, v in rt.skills.errors.items()))
+        console.print(f"[dim]--  data: {s.data_dir}  |  {rt.memory.count()} memories, "
+                      f"{len(rt.documents.list())} documents, {len(rt.tasks.list())} open tasks[/dim]")
+    finally:
+        rt.close()
+    if s.sandbox_backend == "docker":
+        line(shutil.which("docker") is not None, "docker available for the sandbox", "Install Docker Desktop")
+    from .mcp_client import load_mcp_config
+    servers = load_mcp_config(s.mcp_config)
+    console.print(f"[dim]--  MCP servers enabled: {', '.join(servers) or 'none'}[/dim]")
+    console.print("[bold green]All good.[/bold green]" if not problems else f"[bold red]{problems} problem(s) to fix.[/bold red]")
+    return problems
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="assistant", description="Local autonomous personal assistant")
-    parser.add_argument("command", nargs="?", default="chat", choices=["chat", "ingest", "reindex", "mcp-server"])
+    parser.add_argument("command", nargs="?", default="chat", choices=["chat", "ingest", "reindex", "doctor", "mcp-server"])
     parser.add_argument("path", nargs="?")
     parser.add_argument("--thread", default="default")
     parser.add_argument("--verbose", "-v", action="store_true")
@@ -171,7 +251,9 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=args.log.upper(), format="%(levelname)s %(name)s: %(message)s",
                         stream=sys.stderr)
 
-    if args.command == "mcp-server":
+    if args.command == "doctor":
+        sys.exit(1 if doctor() else 0)
+    elif args.command == "mcp-server":
         from .mcp_server import main as serve
         serve()
     elif args.command == "reindex":
@@ -188,7 +270,12 @@ def main(argv: list[str] | None = None) -> None:
             parser.error("ingest needs a PATH")
         rt = Runtime.create(start_scheduler=False)
         p = Path(args.path)
-        table(rt.documents.ingest_dir(p) if p.is_dir() else [rt.documents.ingest(p)], "Ingested")
-        rt.close()
+        try:
+            table(rt.documents.ingest_dir(p) if p.is_dir() else [rt.documents.ingest(p)], "Ingested")
+        except (OSError, ValueError) as exc:
+            console.print(f"[red]{exc.__class__.__name__}: {exc}[/red]")
+            sys.exit(1)
+        finally:
+            rt.close()
     else:
         asyncio.run(repl(args.thread, args.verbose))

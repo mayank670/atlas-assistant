@@ -55,7 +55,7 @@ class MemoryStore:
         )
         return cur.lastrowid, True
 
-    def search(self, query: str, k: int = 5, min_score: float = 0.15) -> list[MemoryHit]:
+    def search(self, query: str, k: int = 5, min_score: float = 0.15, touch: bool = True) -> list[MemoryHit]:
         rows = self.db.query("SELECT * FROM memories")
         if not rows:
             return []
@@ -73,7 +73,7 @@ class MemoryStore:
                                   row["created_at"], score))
         hits.sort(key=lambda h: -h.score)
         hits = hits[:k]
-        for h in hits:
+        for h in hits if touch else []:
             self.db.execute(
                 "UPDATE memories SET access_count = access_count + 1, last_accessed=? WHERE id=?",
                 (now_iso(), h.id),

@@ -53,8 +53,9 @@ def validate_params(schema: dict, params: dict) -> list[str]:
                 errors.append(f"unknown parameter '{key}'")
             continue
         expected = TYPE_MAP.get(spec.get("type"))
-        if expected and not isinstance(value, expected) or (spec.get("type") in ("integer", "number")
-                                                             and isinstance(value, bool)):
+        wrong_type = expected is not None and not isinstance(value, expected)
+        bool_as_number = spec.get("type") in ("integer", "number") and isinstance(value, bool)
+        if wrong_type or bool_as_number:
             errors.append(f"parameter '{key}' should be {spec.get('type')}")
         if "enum" in spec and value not in spec["enum"]:
             errors.append(f"parameter '{key}' must be one of {spec['enum']}")

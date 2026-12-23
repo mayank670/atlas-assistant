@@ -72,3 +72,9 @@ def test_benign_stdlib_still_works(sb):
             "RESULT = statistics.mean([1, 2, 3])")
     r = sb.run_code(code)
     assert r.ok and r.result == 2, r.error
+
+
+def test_memory_limit_enforced(sb):
+    r = sb.run_code("x = bytearray(600 * 1024 * 1024)\nRESULT = len(x)",
+                    policy=SandboxPolicy(memory_mb=128, timeout=20))
+    assert not r.ok and r.result is None

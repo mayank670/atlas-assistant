@@ -25,6 +25,20 @@ def _safe_path(rt: Runtime, rel: str) -> Path:
     return p
 
 
+def _as_object(value) -> tuple[dict, str | None]:
+    """Accept a dict, or a JSON string of one (some models stringify nested arguments)."""
+    if value is None or value == "":
+        return {}, None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError as exc:
+            return {}, f"Expected a JSON object, got invalid JSON: {exc}"
+    if not isinstance(value, dict):
+        return {}, f"Expected an object, got {type(value).__name__}"
+    return value, None
+
+
 def build_tools(rt: Runtime) -> list[BaseTool]:
     # ---------------------------------------------------------------- memory
     @tool
@@ -163,13 +177,12 @@ def build_tools(rt: Runtime) -> list[BaseTool]:
         return _j(rt.skills.list()) or "No skills installed."
 
     @tool
-    def run_skill(name: str, params_json: str = "{}") -> str:
-        """Run an installed skill inside the sandbox. params_json is a JSON object of the
-        skill's parameters (see list_skills)."""
-        try:
-            params = json.loads(params_json or "{}")
-        except json.JSONDecodeError as exc:
-            return f"params_json is not valid JSON: {exc}"
+    def run_skill(name: str, params: dict | str | None = None) -> str:
+        """Run an installed skill inside the sandbox. `params` is an object with the skill's
+        parameters, e.g. {"value": 5, "from_unit": "km", "to_unit": "mi"} (see list_skills)."""
+        params, err = _as_object(params)
+        if err:
+            return err
         res = rt.skills.run(name, params)
         return _j({k: v for k, v in res.to_dict().items() if v not in (None, "", [])})
 
@@ -181,12 +194,14 @@ def build_tools(rt: Runtime) -> list[BaseTool]:
         return _j({k: v for k, v in res.to_dict().items() if v not in (None, "", [])})
 
     @tool
-    def create_skill(name: str, description: str, code: str, parameters_json: str = "{}") -> str:
+    def create_skill(name: str, description: str, code: str, parameters: dict | str | None = None) -> str:
         """Create a new reusable sandboxed skill. `code` must define run(params: dict) returning
-        JSON-serialisable data, using only the standard library. parameters_json is a JSON schema
+        JSON-serialisable data, using only the standard library. `parameters` is a JSON schema
         like {"type":"object","properties":{"x":{"type":"number"}},"required":["x"]}."""
-        params = json.loads(parameters_json or "{}") or {"type": "object", "properties": {}}
-        skill = rt.skills.create(name, description, code, params)
+        schema, err = _as_object(parameters)
+        if err:
+            return err
+        skill = rt.skills.create(name, description, code, schema or {"type": "object", "properties": {}})
         return f"Skill '{skill.name}' created. Test it with run_skill."
 
     return [remember, recall, list_memories, delete_memory,
