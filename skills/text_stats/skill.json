@@ -1,0 +1,16 @@
+{
+  "name": "text_stats",
+  "description": "Word/sentence counts, reading time, and the most frequent keywords of a piece of text.",
+  "entry": "main.py",
+  "version": "1.0.0",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "text": {"type": "string", "description": "the text to analyse"},
+      "top_n": {"type": "integer", "description": "how many keywords to return (default 10)"}
+    },
+    "required": ["text"]
+  },
+  "permissions": {"network": false},
+  "timeout": 10
+}

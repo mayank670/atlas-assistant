@@ -1,0 +1,17 @@
+{
+  "name": "unit_convert",
+  "description": "Convert between units of length, mass, volume, temperature, speed, data size and time.",
+  "entry": "main.py",
+  "version": "1.0.0",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "value": {"type": "number"},
+      "from_unit": {"type": "string", "description": "e.g. km, mi, kg, lb, c, f, l, gal, mph, kmh, gb, mb, h, min"},
+      "to_unit": {"type": "string"}
+    },
+    "required": ["value", "from_unit", "to_unit"]
+  },
+  "permissions": {"network": false},
+  "timeout": 5
+}

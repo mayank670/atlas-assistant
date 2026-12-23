@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "description": "Read-only access to a notes folder via the reference MCP filesystem server (needs Node.js).",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/8th_sem_pr/project/workspace"],
+      "disabled": true
+    },
+    "fetch": {
+      "description": "Fetch web pages (needs `pip install mcp-server-fetch`). Gives the assistant network access.",
+      "command": "python",
+      "args": ["-m", "mcp_server_fetch"],
+      "disabled": true
+    }
+  }
+}

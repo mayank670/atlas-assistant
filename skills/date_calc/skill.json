@@ -1,0 +1,18 @@
+{
+  "name": "date_calc",
+  "description": "Date arithmetic: days between two dates, add/subtract days/weeks to a date, weekday of a date, working days between dates.",
+  "entry": "main.py",
+  "version": "1.0.0",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "op": {"type": "string", "enum": ["diff", "add", "weekday", "workdays"]},
+      "date": {"type": "string", "description": "ISO date YYYY-MM-DD"},
+      "date2": {"type": "string", "description": "second ISO date for diff/workdays"},
+      "days": {"type": "integer", "description": "days to add (negative to subtract) for op=add"}
+    },
+    "required": ["op", "date"]
+  },
+  "permissions": {"network": false},
+  "timeout": 5
+}
